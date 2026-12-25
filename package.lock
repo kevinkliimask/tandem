@@ -23,16 +23,16 @@ Lock {
       name: "realtime"
       url: "https://github.com/kevinkliimask/blood-realtime.git"
       version: "0.1.0"
-      commit: "4ecf8a20fdcb57247ea11f3ac04e150e4f450fe4"
-      hash: "blake3:50d9bb4456630aaf1cd3e2f6cb85e5b67e9b0a0d24ebb53a251190cead76d233"
+      commit: "b7c74de6e95a94e8e6fa663c75b095fb43b27b84"
+      hash: "blake3:5bc13f8a0037f2beea24ff14a06b9390b46e89c82fbe99357a6b84181e65045f"
       path: "src"
     }
     LockedDep {
       name: "realtime.ws"
       url: "https://github.com/kevinkliimask/blood-realtime.git"
       version: "0.1.0"
-      commit: "4ecf8a20fdcb57247ea11f3ac04e150e4f450fe4"
-      hash: "blake3:2096a6b19462d763e5bd061c4e8df0244a099ce05ce6e84c048e4fcee337d583"
+      commit: "b7c74de6e95a94e8e6fa663c75b095fb43b27b84"
+      hash: "blake3:62b44251b8e66260980ff9beafe576937c1f153f8eeaf33adbc179d22ef81891"
       path: "ws"
       deps: ["http", "realtime"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

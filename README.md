@@ -29,7 +29,7 @@ Use Git, curl, tar, shasum, Clang 16+ and Node.js 22+ on Apple silicon macOS or 
 
 Open [localhost:39173](http://localhost:39173/). Set `TANDEM_PORT` to change the loopback port and `TANDEM_FILE` for the shared document path. Keep the document, its `.rooms` catalog and numbered documents together and outside version control.
 
-[Setup](setup) reads the Blood Realtime revision from [package.lock](package.lock), fetches its browser module and uses its verified Blood 0.0.23 installer. [Build](build) checks the dependency graph, tests and lints the server, then compiles a release binary.
+[Setup](setup) reads the Blood Realtime revision from [package.lock](package.lock), fetches the compiled [TypeScript SDK](https://github.com/kevinkliimask/blood-realtime/tree/main/client) and uses its verified Blood 0.0.23 installer. [Build](build) checks the dependency graph, tests and lints the server, then compiles a release binary.
 
 ### Test collaboration
 

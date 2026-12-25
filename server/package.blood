@@ -2,8 +2,8 @@ Package {
     name: "tandem"
     entry: "tandem.main"
     deps: [
-        Dep { name: "realtime", source: .Git { url: "https://github.com/kevinkliimask/blood-realtime.git", rev: "4ecf8a20fdcb57247ea11f3ac04e150e4f450fe4", path: "src" }, caps: [] }
-        Dep { name: "realtime.ws", source: .Git { url: "https://github.com/kevinkliimask/blood-realtime.git", rev: "4ecf8a20fdcb57247ea11f3ac04e150e4f450fe4", path: "ws" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "realtime", source: .Git { url: "https://github.com/kevinkliimask/blood-realtime.git", rev: "b7c74de6e95a94e8e6fa663c75b095fb43b27b84", path: "src" }, caps: [] }
+        Dep { name: "realtime.ws", source: .Git { url: "https://github.com/kevinkliimask/blood-realtime.git", rev: "b7c74de6e95a94e8e6fa663c75b095fb43b27b84", path: "ws" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
