@@ -43,9 +43,11 @@ bun run test
 
 ## Deploy to Vercel
 
-Use a current Vercel CLI with Sandbox support. Run `vercel link` once, check the selected project, then run `./deploy` to publish to production. Set `VERCEL_CLI` to select a specific CLI binary. The script compiles on a temporary Linux sandbox, verifies the Nginx config and bundles the executables. Use the script for each deployment because the generated assets are excluded from Git.
+Connect the GitHub repository to a Vercel project with Node.js 26, Fluid compute and Sandbox access. Pushes to `main` deploy production. Other branches get isolated previews.
 
-The [launcher](api/launch.ts) redirects visitors to one named sandbox per deployment. [Nginx](nginx.conf) forwards the application headers and WebSocket upgrade to a loopback Blood server. A session lasts 15 minutes. On the next visit the launcher starts the server from the latest filesystem snapshot. The demo retains one snapshot with a one-day expiry. [Sandbox usage limits](https://vercel.com/docs/sandbox/pricing) apply.
+[The build](vercel-build.ts) compiles and tests the Blood server in a temporary Linux sandbox, verifies Nginx and bundles the browser using the same Blood Realtime revision. Generated files stay out of Git. [Vercel settings](vercel.json) run this build automatically.
+
+[The gateway](api/live.ts) serves HTTP and WebSockets on the project domain. It checks the browser origin and forwards Tandem requests to a single named runtime sandbox per deployment. [Nginx](nginx.conf) passes the requests to the loopback Blood server. A session lasts 15 minutes. The next request resumes the latest filesystem snapshot, which expires after one day. [Sandbox usage limits](https://vercel.com/docs/sandbox/pricing) apply.
 
 ## License
 
