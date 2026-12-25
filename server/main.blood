@@ -11,7 +11,8 @@ priv struct Site {
     priv index: str,
     priv css: str,
     priv js: str,
-    priv client: str,
+    priv home: str,
+    priv home_js: str,
 }
 
 @derive(std.Json)
@@ -23,7 +24,11 @@ priv struct Answer {
 }
 
 priv fn command(mut space: Space, req: http.Request, user: u64, token: str) -> Answer
-    needs { std.sys.Fs, std.sys.Random, realtime.Time, realtime.Access } {
+    needs { std.sys.Fs, realtime.Time, realtime.Access } {
+    if req.route_id == 8 {
+        let links = req.json<Links>() ?? return Answer { code: 422 }
+        return create_room(mut space, links)
+    }
     let link = req.header("X-Board").unwrap_or("")
     let .Some(n) = find_room(space, link) else { return Answer { code: 403 } }
     prune(mut space.boards[n])
@@ -41,10 +46,6 @@ priv fn command(mut space: Space, req: http.Request, user: u64, token: str) -> A
         return Answer { code: 204 }
     }
     if !board.guests[i].identity.editable || link != board.links.editor { return Answer { code: 403 } }
-    if req.route_id == 8 {
-        let label = req.json<Label>() ?? return Answer { code: 422 }
-        return create_room(mut space, label.name)
-    }
     let id = board.guests[i].identity.id
     apply_change(mut space.boards[n], req, id)
 }
@@ -93,7 +94,8 @@ priv layer App(state: std.sync.Mutex<Space>, site: Site, incoming: std.sync.Chan
         b.add(.Get, "/", 1)?
         b.add(.Get, "/app.css", 2)?
         b.add(.Get, "/app.js", 3)?
-        b.add(.Get, "/realtime.mjs", 7)?
+        b.add(.Get, "/home.js", 7)?
+        b.add(.Get, "/b/{id}", 9)?
         b.add_stream(.Get, "/api/live", 4)?
         b.add(.Post, "/api/name", 5)?
         b.add(.Post, "/api/change", 6)?
@@ -112,11 +114,13 @@ priv layer App(state: std.sync.Mutex<Space>, site: Site, incoming: std.sync.Chan
         let route = req.route_id
         if route == 2 { return .Reply(asset(site.css, "text/css")) }
         if route == 3 { return .Reply(asset(site.js, "text/javascript; charset=utf-8")) }
-        if route == 7 { return .Reply(asset(site.client, "text/javascript; charset=utf-8")) }
+        if route == 7 { return .Reply(asset(site.home_js, "text/javascript; charset=utf-8")) }
         let key = "tandem${site.port}"
         let session = browser_user(req, key, site.secret)
-        if route == 1 {
-            let page = asset(site.index, "text/html; charset=utf-8").with_header("X-Frame-Options", "DENY")
+        if route == 1 || route == 9 {
+            let html = if route == 1 { site.home } else { site.index }
+            let page = asset(html, "text/html; charset=utf-8")
+                .with_header("X-Frame-Options", "DENY").with_header("Referrer-Policy", "no-referrer")
             if session.is_some() { return .Reply(move page) }
             let user = std.sync.Mutex.with<Space, u64>(state, |mut space: Space| -> u64 { issue_user(mut space) })
             if user == SERVER { return reply(503) }
@@ -201,7 +205,7 @@ pub fn main() fails { std.os.Errno, std.sys.IoError, std.Malformed, std.Overflow
             port, host: std.sys.Env.var("TANDEM_HOST").unwrap_or(""), secret: std.text.to_hex(std.sys.Random.bytes(32)?),
             index: std.sys.Fs.read_text("web/index.html")?,
             css: std.sys.Fs.read_text("web/app.css")?, js: std.sys.Fs.read_text("web/app.js")?,
-            client: std.sys.Fs.read_text("web/realtime.mjs")?,
+            home: std.sys.Fs.read_text("web/home.html")?, home_js: std.sys.Fs.read_text("web/home.js")?,
         }
         let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0) / 2
         let state = std.sync.Mutex.new(open_space(path, seed)?)

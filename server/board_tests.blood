@@ -2,8 +2,8 @@ namespace tandem
 
 test "a socket joins both feeds and its pointer never advances edit recovery" {
     provide { Policy, std.sys.Clock.Fixed, Monotonic } {
-        let board = new_board(Document {}, "test.json", 10)?
-        let (ada, initial) = enter(mut board, 1, Hello { name: "Ada", last: "" }, "first")?
+        let board = new_board(Document {}, "test.json", 10, test_links())?
+        let (ada, initial) = enter(mut board, 1, Hello { room: test_links().editor, name: "Ada", last: "" }, "first")?
         let .Some(first) = initial else { fail NotFound {} }
         assert first.id == "11:0"
         for x in 1u64..=20u64 {
@@ -20,7 +20,7 @@ test "a socket joins both feeds and its pointer never advances edit recovery" {
         disconnect(mut board, ada.id)
         assert board.hub.subscriptions() == 0 && board.guests.is_empty()
         let _ = board.hub.publish(SERVER, board.edits, update)?
-        let (next, snapshot) = enter(mut board, 1, Hello { name: "Ada", last: "11:1" }, "second")?
+        let (next, snapshot) = enter(mut board, 1, Hello { room: test_links().editor, name: "Ada", last: "11:1" }, "second")?
         assert snapshot.is_none()
         disconnect(mut board, ada.id)
         assert drain(mut board, next.id)?.edits[0].id == "11:2"
@@ -31,9 +31,9 @@ test "a socket joins both feeds and its pointer never advances edit recovery" {
 
 test "a quiet tab loses its cursor and drag but keeps its edit session" {
     provide { Policy, std.sys.Clock.Fixed, Monotonic } {
-        let board = new_board(Document {}, "test.json", 10)?
-        let (ada, _) = enter(mut board, 1, Hello { name: "Ada", last: "" }, "first")?
-        let (bo, _) = enter(mut board, 2, Hello { name: "Bo", last: "" }, "second")?
+        let board = new_board(Document {}, "test.json", 10, test_links())?
+        let (ada, _) = enter(mut board, 1, Hello { room: test_links().editor, name: "Ada", last: "" }, "first")?
+        let (bo, _) = enter(mut board, 2, Hello { room: test_links().editor, name: "Bo", last: "" }, "second")?
         let drag = Pointer { x: 30, y: -4, visible: true, drag: "n1", dx: 19, dy: -8 }
         assert point(mut board, 0, drag, 0)
         tick(mut board, 0)?
@@ -57,10 +57,10 @@ test "a quiet tab loses its cursor and drag but keeps its edit session" {
 
 test "two tabs share a guest while names, pointers and departures stay independent" {
     provide { Policy, std.sys.Clock.Fixed, Monotonic } {
-        let board = new_board(Document {}, "test.json", 10)?
-        let hello = Hello { name: "Ada", last: "" }
+        let board = new_board(Document {}, "test.json", 10, test_links())?
+        let hello = Hello { room: test_links().editor, name: "Ada", last: "" }
         let (one, _) = enter(mut board, 1, hello, "alpha")?
-        let (two, _) = enter(mut board, 1, Hello { name: "Other", last: "" }, "beta")?
+        let (two, _) = enter(mut board, 1, Hello { room: test_links().editor, name: "Other", last: "" }, "beta")?
         let (other, _) = enter(mut board, 2, hello, "gamma")?
         assert one.id != two.id && one.user == two.user && one.name == two.name
         assert one.name == other.name && one.user != other.user
@@ -88,8 +88,8 @@ test "two tabs share a guest while names, pointers and departures stay independe
 
 test "evicting a lagging tab removes its pointer before the next roster" {
     provide { Policy, std.sys.Clock.Fixed, Monotonic } {
-        let board = new_board(Document {}, "test.json", 10)?
-        let hello = Hello { name: "Ada", last: "" }
+        let board = new_board(Document {}, "test.json", 10, test_links())?
+        let hello = Hello { room: test_links().editor, name: "Ada", last: "" }
         let (slow, _) = enter(mut board, 1, hello, "alpha")?
         let (fast, _) = enter(mut board, 1, hello, "beta")?
         let p = Pointer { x: 10, y: 1, visible: true, drag: "", dx: 0, dy: 0 }

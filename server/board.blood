@@ -75,20 +75,20 @@ priv struct Board {
     priv cursors: realtime.Feed<Roster>,
     priv guests: Vec<Guest> = [],
     priv last_id: u64 = 0,
-    priv links: Links = Links {},
+    priv links: Links,
     priv dirty: bool = false,
     priv next_flush: u64 = 0,
     priv failed: bool = false,
 }
 
-priv fn new_board(move doc: Document, path: str, seed: u64) -> Board fails { realtime.Error } {
+priv fn new_board(move doc: Document, path: str, seed: u64, links: Links) -> Board fails { realtime.Error } {
     let hub = realtime.Hub.new(realtime.Limits {
         capacity: 64, max_payload_bytes: 16_384, max_age_ns: 120_000_000_000,
         max_topics: 2, max_subscriptions: 64, max_per_viewer: 64, max_viewer_bytes: 16_777_216,
     })?
     let edits = hub.open<Update>(1, seed + 1, .Ordered)?
     let cursors = hub.open<Roster>(2, seed + 2, .Latest)?
-    Board { doc, path: path.clone(), hub, edits, cursors }
+    Board { doc, links: links.clone(), path: path.clone(), hub, edits, cursors }
 }
 
 priv fn name_ok(name: str) -> bool {
@@ -100,7 +100,7 @@ priv fn name_ok(name: str) -> bool {
 }
 
 @derive(std.Json)
-priv struct Hello { priv name: str, priv last: str, priv room: str = "" }
+priv struct Hello { priv name: str, priv last: str, priv room: str }
 
 @derive(std.Json)
 priv struct Joined { priv event: str = "joined", priv data: Identity }

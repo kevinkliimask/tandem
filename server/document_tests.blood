@@ -56,8 +56,8 @@ test "the last accepted board always fits a reconnect snapshot" {
         assert refused
         let saved = load_document("size.json")?
         assert saved.version == doc.version
-        let board = new_board(saved, "size.json", 7)?
-        let (_, initial) = enter(mut board, 1, Hello { name: "", last: "" }, "token")?
+        let board = new_board(saved, "size.json", 7, test_links())?
+        let (_, initial) = enter(mut board, 1, Hello { room: test_links().editor, name: "", last: "" }, "token")?
         let .Some(frame) = initial else { fail NotFound {} }
         assert frame.data.version == doc.version
         assert std.json.encode(frame).len() <= 65_532

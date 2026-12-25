@@ -1,38 +1,41 @@
 namespace tandem
 
-test "a link selects only its own board and a viewer cannot preview a move" {
+priv fn test_links() -> Links {
+    Links { name: "Ideas", editor: "a12345678901234567890123", viewer: "b12345678901234567890123" }
+}
+
+test "only a valid invitation selects a board, including the first one" {
     provide { Policy, std.sys.Clock.Fixed, Monotonic, std.sys.MemFs } {
         let space = open_space("home", 10)?
-        let links = Links {
-            name: "Ideas",
-            editor: "111111111111111111111111111111111111111111111111",
-            viewer: "222222222222222222222222222222222222222222222222",
+        assert space.boards.is_empty()
+        let links = test_links()
+        for bad in ["", "a", "112345678901234567890123", "a1234567890123456789012X", links.viewer.clone()] {
+            assert create_room(mut space, Links { editor: bad.clone(), ..test_links() }).code == 422
         }
-        add_room(mut space, links, Document {})?
-        assert find_room(space, "") == .Some(0)
-        assert find_room(space, links.viewer) == .Some(1)
+        assert create_room(mut space, links).code == 201
+        assert find_room(space, "").is_none()
+        assert find_room(space, links.viewer) == .Some(0)
+        assert find_room(space, links.editor) == .Some(0)
         assert find_room(space, "missing").is_none()
-        assert (try add_room(mut space, links, Document {})) is .Err(.InvalidPayload)
-        let hello = Hello { room: links.viewer.clone(), name: "Viewer", last: "11:0" }
-        assert (try enter(mut space.boards[0], 1, hello, "bad")) is .Err(.Denied)
+        assert create_room(mut space, Links { editor: links.viewer.clone(), viewer: "c12345678901234567890123", ..test_links() }).code == 422
+        let hello = Hello { room: links.viewer.clone(), name: "Viewer", last: "" }
+        assert (try enter(mut space.boards[0], 1, Hello { room: "", ..hello.clone() }, "bad")) is .Err(.Denied)
         assert space.boards[0].hub.subscriptions() == 0
-        let (user, first) = enter(mut space.boards[1], 1, hello, "ok")?
-        let .Some(snapshot) = first else { fail NotFound {} }
-        assert snapshot.id == "13:0"
+        let (user, _) = enter(mut space.boards[0], 1, hello, "ok")?
         assert !user.editable
         let drag = Pointer { x: 1, y: 1, visible: true, drag: "x", dx: 0, dy: 1 }
-        assert !point(mut space.boards[1], 0, drag, 1)
-        assert point(mut space.boards[1], 0, Pointer { drag: "", ..drag }, 2)
+        assert !point(mut space.boards[0], 0, drag, 1)
+        assert point(mut space.boards[0], 0, Pointer { drag: "", ..drag }, 2)
     }
 }
 
 test "an existing document is never reassigned when the invitation catalog is missing" {
-    provide { std.sys.Random.Fixed, std.sys.MemFs } {
+    provide { std.sys.MemFs } {
         let space = open_space("home", 10)?
-        std.sys.Fs.write_atomic("home.1", "existing")?
-        assert create_room(mut space, "New").code == 507
-        assert space.boards.len() == 1
+        std.sys.Fs.write_atomic("home.0", "existing")?
+        assert create_room(mut space, test_links()).code == 507
+        assert space.boards.is_empty()
         assert !std.sys.Fs.exists("home.rooms")?
-        assert std.sys.Fs.read_text("home.1")? == "existing"
+        assert std.sys.Fs.read_text("home.0")? == "existing"
     }
 }

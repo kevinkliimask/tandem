@@ -1,4 +1,6 @@
-// node smoke.mjs [--expiry] [--traffic]  |  Run against an isolated ./tandem and temporary board.
+// node --experimental-strip-types smoke.ts [--expiry] [--traffic]  |  Run against an isolated ./tandem and temporary board.
+import { createId } from '@paralleldrive/cuid2'
+import type { Identity, Item, Links, Person, Pointer, Roster, Snapshot, Tab, Update } from './web/types.ts'
 import WebSocket from 'ws'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -13,13 +15,28 @@ import { setTimeout as delay } from 'node:timers/promises'
 const expiry = process.argv.includes('--expiry')
 const traffic = process.argv.includes('--traffic')
 const dir = await mkdtemp(join(tmpdir(), 'tandem-test-'))
-let base, signal
+type Events = { joined: Identity; snapshot: Snapshot; update: Update; presence: Roster }
+type Frame<T extends keyof Events> = { event: T; data: Events[T]; id: T extends 'snapshot' | 'update' ? string : undefined }
+type Message = { [K in keyof Events]: Frame<K> }[keyof Events]
+let base: string, signal: AbortSignal
+const initialBoard = { name: 'Test', editor: createId(), viewer: createId() }
 
-async function runServer(test) {
+async function createBoard(cookie: string, links: Links, status = 201) {
+  const response = await fetch(base + '/api/boards', {
+    method: 'POST', signal, headers: { cookie, 'Content-Type': 'application/json', 'X-Tandem': '1' },
+    body: JSON.stringify(links)
+  })
+  assert.equal(response.status, status)
+  await response.text()
+}
+
+async function runServer(test: () => Promise<void>, fresh = false) {
   // A new origin keeps fetch from reusing a connection to a stopped fixture.
   const probe = createServer().listen(0, '127.0.0.1')
   await once(probe, 'listening')
-  const { port } = probe.address()
+  const address = probe.address()
+  assert(address && typeof address !== 'string')
+  const { port } = address
   base = 'http://127.0.0.1:' + port
   await new Promise(resolve => probe.close(resolve))
   const child = spawn('./tandem', [], {
@@ -40,9 +57,10 @@ async function runServer(test) {
         const ready = await fetch(base, { signal })
         await ready.text()
         assert.equal(ready.status, 200)
+        if (fresh) await createBoard(ready.headers.get('set-cookie')!.split(';')[0], initialBoard)
         break
       } catch (error) {
-        if (error.cause?.code !== 'ECONNREFUSED' || i >= 320) throw error
+        if (!(error instanceof Error) || (error.cause as NodeJS.ErrnoException)?.code !== 'ECONNREFUSED' || i >= 320) throw error
         await delay(25)
       }
     }
@@ -60,15 +78,15 @@ async function runServer(test) {
   }
 }
 
-async function participant(name, last = '', autoPong = true, sessionCookie = '', room = '') {
+async function participant(name: string, last = '', autoPong = true, sessionCookie = '', room = initialBoard.editor) {
   const page = await fetch(base, { signal, headers: { cookie: sessionCookie } })
   await page.text()
   const session = page.headers.get('set-cookie')
   if (sessionCookie) assert.equal(session, null, 'existing session was replaced')
   else assert(session && /;\s*HttpOnly\b/i.test(session), 'missing HttpOnly session cookie')
-  const cookie = sessionCookie || session.split(';')[0]
-  const headers = { cookie, 'X-Board': room, 'Content-Type': 'application/json', 'X-Tandem': '1' }
-  async function post(path, body, expected = [204]) {
+  const cookie = sessionCookie || session!.split(';')[0]
+  const headers: Record<string, string> = { cookie, 'X-Board': room, 'Content-Type': 'application/json', 'X-Tandem': '1' }
+  async function post(path: string, body: unknown, expected: number[] = [204]): Promise<Update | number> {
     const response = await fetch(base + '/api/' + path, {
       method: 'POST', headers, body: JSON.stringify(body), signal,
     })
@@ -78,8 +96,8 @@ async function participant(name, last = '', autoPong = true, sessionCookie = '',
     return response.status
   }
   const socket = new WebSocket(base.replace('http:', 'ws:') + '/api/live', { origin: base, headers: { cookie }, autoPong })
-  const frames = []
-  let resume
+  const frames: Message[] = []
+  let resume: (() => void) | undefined
   const onAbort = () => socket.terminate()
   signal.addEventListener('abort', onAbort)
   socket.on('message', raw => { frames.push(JSON.parse(raw.toString())); resume?.() })
@@ -89,14 +107,16 @@ async function participant(name, last = '', autoPong = true, sessionCookie = '',
   socket.send(hello.slice(0, 5), { fin: false })
   socket.ping('control')
   socket.send(hello.slice(5))
-  let roster, received = 0
-  async function next(type, matches = () => true) {
+  let roster: Tab[] = [], received = 0
+  async function next<K extends keyof Events>(type: K, matches?: (tabs: Tab[], people: Person[]) => boolean): Promise<Frame<K>>
+  async function next(type: keyof Events, matches: (tabs: Tab[], people: Person[]) => boolean = () => true) {
     for (;;) {
       while (!frames.length) {
         assert.equal(socket.readyState, WebSocket.OPEN, 'socket closed while waiting for ' + type)
-        await new Promise(resolve => { resume = resolve })
+        await new Promise<void>(resolve => { resume = resolve })
       }
-      const { event, data, id } = frames.shift()
+      const frame = frames.shift()!
+      const { event, data, id } = frame
       if (event === 'presence') {
         assert.equal(id, undefined, 'presence must not change the replay cursor')
         roster = data.tabs
@@ -111,7 +131,7 @@ async function participant(name, last = '', autoPong = true, sessionCookie = '',
         if (type !== 'presence' || !matches(roster, data.people)) continue
       }
       assert.equal(event, type, 'unexpected event while waiting for ' + type)
-      return { id, data }
+      return frame
     }
   }
   const { data: user } = await next('joined')
@@ -119,14 +139,19 @@ async function participant(name, last = '', autoPong = true, sessionCookie = '',
   assert.equal(user.name, name)
   assert.match(user.color, /^#[0-9a-f]{6}$/i)
   headers['X-Participant'] = user.token
+  async function put(item: Item): Promise<Update>
+  async function put(item: Item, expected: number[]): Promise<Update | number>
+  async function put(item: Item, expected = [200]) {
+    return post('change', { op: 'put', item }, expected)
+  }
   return {
     identity: user, id: user.id, user: user.user, token: user.token, cookie, post, next, socket,
-    point: data => {
+    point: (data: Pointer) => {
       assert.equal(socket.readyState, WebSocket.OPEN)
       assert(socket.bufferedAmount < 65536)
       socket.send(JSON.stringify(data))
     },
-    put: (item, expected = [200]) => post('change', { op: 'put', item }, expected),
+    put,
     async close() {
       const closed = once(socket, 'close')
       socket.close(1000)
@@ -138,12 +163,12 @@ async function participant(name, last = '', autoPong = true, sessionCookie = '',
   }
 }
 
-const note = text => ({
+const note = (text: string): Item => ({
   id: randomUUID(), version: 0, kind: 'note', x: -40, y: 120, w: 200, h: 140,
   color: '#ffc657', text, points: '',
 })
 const pointer = { x: 123, y: -56, visible: true, drag: '', dx: 0, dy: 0 }
-let generation, lastId, saved, removed
+let generation: string, lastId: string, saved: Item, removed: string
 
 async function capacity() {
   const tabs = await Promise.all(Array.from({ length: 24 }, (_, i) => participant('Tab ' + i)))
@@ -151,7 +176,7 @@ async function capacity() {
   await observer.next('snapshot')
   await observer.next('presence', people => people.length === 24)
   await assert.rejects(participant('Over capacity'), /socket closed while waiting for joined/)
-  const gone = tabs.pop()
+  const gone = tabs.pop()!
   gone.socket.terminate()
   await observer.next('presence', people => people.length === 23 && !people.some(g => g.id === gone.id))
   await gone.put(note('Rejected'), [401])
@@ -184,7 +209,7 @@ async function sharedSession() {
     tabs.some(p => p.id === sibling.id && p.x === 456))
   const denied = await fetch(base + '/api/name', {
     method: 'POST', signal, body: JSON.stringify({ name: 'Wrong user' }),
-    headers: { cookie: other.cookie, 'Content-Type': 'application/json', 'X-Tandem': '1', 'X-Participant': first.token },
+    headers: { cookie: other.cookie, 'X-Board': initialBoard.editor, 'Content-Type': 'application/json', 'X-Tandem': '1', 'X-Participant': first.token },
   })
   assert.equal(denied.status, 401)
   await denied.text()
@@ -224,9 +249,9 @@ async function sharedSession() {
 async function collaborate() {
   assert.equal((await fetch(base + '/api/live', { signal })).status, 401)
   const page = await fetch(base, { signal })
-  const cookie = page.headers.get('set-cookie').split(';')[0]
+  const cookie = page.headers.get('set-cookie')!.split(';')[0]
   await page.text()
-  for (const [origin, session, code] of [[base, '', 401], [base, cookie.split('=')[0] + '=invalid', 401], ['https://other.invalid', cookie, 403], [undefined, cookie, 403]]) {
+  for (const [origin, session, code] of [[base, '', 401], [base, cookie.split('=')[0] + '=invalid', 401], ['https://other.invalid', cookie, 403], [undefined, cookie, 403]] as const) {
     const bad = new WebSocket(base.replace('http:', 'ws:') + '/api/live', { origin, headers: { cookie: session } })
     const [, res] = await once(bad, 'unexpected-response', { signal })
     assert.equal(res.statusCode, code)
@@ -268,7 +293,7 @@ async function collaborate() {
   const drag = { ...pointer, drag: first.id, dx: 19, dy: -8 }
   a.point(drag)
   await right.next('presence', people => people.some(p => p.id === a.id &&
-    Object.keys(drag).every(key => p[key] === drag[key])))
+    (Object.keys(drag) as (keyof Pointer)[]).every(key => p[key] === drag[key])))
   if (expiry) {
     // The WebSocket still answers pings. A silent preview must expire independently.
     const start = performance.now()
@@ -288,7 +313,8 @@ async function collaborate() {
   const race = await Promise.all([a, b].map((client, i) =>
     client.put({ ...first, text: 'Revision ' + i }, [200, 409])))
   assert.equal(race.filter(result => result === 409).length, 1, 'one stale writer must lose')
-  const winner = race.find(result => result !== 409)
+  const winner = race.find(result => typeof result !== 'number')
+  assert(winner)
   const changed = await update()
   assert.deepEqual(changed.data, winner)
   assert.equal(winner.item.text, 'Revision ' + race.indexOf(winner))
@@ -336,19 +362,27 @@ async function collaborate() {
   await left.close()
 }
 
-function checkBoard(items) {
+function checkBoard(items: Item[]) {
   assert.deepEqual(items.filter(item => item.id === saved.id), [saved])
   assert(!items.some(item => item.id === removed))
 }
 
-let emerald, mint, savedRoom
+const emerald = { name: 'Emerald', editor: createId(), viewer: createId() }
+const mint = { name: 'Mint', editor: createId(), viewer: createId() }
+let savedRoom: Frame<'update'>
 async function rooms() {
   const home = await participant('Home')
   const root = await home.next('snapshot')
   await home.next('presence', tabs => tabs.length === 1)
-  await home.post('boards', { name: '  ' }, [422])
-  emerald = await home.post('boards', { name: 'Emerald' }, [200])
-  mint = await home.post('boards', { name: 'Mint' }, [200])
+  const anonymous = new WebSocket(base.replace('http:', 'ws:') + '/api/live', { origin: base, headers: { cookie: home.cookie } })
+  await once(anonymous, 'open', { signal })
+  anonymous.send(JSON.stringify({ room: '', name: 'No board', last: '' }))
+  const [rejection] = await once(anonymous, 'message', { signal })
+  assert.deepEqual(JSON.parse(rejection.toString()), { event: 'unavailable' })
+  anonymous.close()
+  await createBoard(home.cookie, { ...emerald, name: '  ' }, 422)
+  await createBoard(home.cookie, emerald)
+  await createBoard(home.cookie, mint)
   assert(emerald.editor && emerald.viewer && emerald.editor !== emerald.viewer)
   assert.notEqual(emerald.editor, mint.editor)
   const writer = await participant('Editor', root.id, true, home.cookie, emerald.editor)
@@ -363,7 +397,7 @@ async function rooms() {
   assert.equal(viewer.identity.editable, false)
   assert(!JSON.stringify(viewer.identity).includes(emerald.editor))
   await viewer.put(note('Forbidden'), [403])
-  await viewer.post('boards', { name: 'Forbidden' }, [403])
+  await createBoard(home.cookie, emerald, 422)
   const spoof = await fetch(base + '/api/change', {method:'POST',signal,
     headers:{cookie:writer.cookie,'Content-Type':'application/json','X-Tandem':'1','X-Participant':writer.token,'X-Board':mint.editor},
     body:JSON.stringify({op:'put',item:note('Wrong room')})})
@@ -397,11 +431,11 @@ async function restoredRooms() {
 }
 
 try {
-  await runServer(rooms)
+  await runServer(rooms, true)
   await runServer(restoredRooms)
-  if (traffic) await runServer(mixedTraffic)
+  if (traffic) await runServer(mixedTraffic, true)
   await runServer(capacity)
-  await runServer(sharedSession)
+  await runServer(sharedSession, true)
   await runServer(collaborate)
   await runServer(async () => {
     const reader = await participant('Reader', lastId)
@@ -426,7 +460,7 @@ async function mixedTraffic() {
   const snapshots = await Promise.all(views.map(view => view.next('snapshot')))
   const generation = snapshots[0].id.split(':')[0]
   const ids = new Set(people.map(p => p.id))
-  const readMs = [], lag = [], sent = [], savedEdits = []
+  const readMs: number[] = [], lag: number[] = [], sent: number[] = [], savedEdits: string[] = []
   const consumers = views.map(async view => {
     for (let i = 0; i < updates; i++) {
       const frame = await view.next('update')
@@ -462,7 +496,7 @@ async function mixedTraffic() {
   await Promise.all(views.map(view => view.next('presence', roster =>
     people.every((p, i) => roster.some(r => r.id === p.id && r.x === steps - count + i)))))
   await Promise.all(views.map(view => view.close()))
-  const p95 = values => +values.sort((a,b) => a - b)[Math.ceil(values.length * .95)-1].toFixed(3)
+  const p95 = (values: number[]) => +values.sort((a,b) => a - b)[Math.ceil(values.length * .95)-1].toFixed(3)
   assert.equal(readMs.length, updates * count)
   console.log(JSON.stringify({ date: new Date().toISOString(), participants: count, seconds: 120,
     edits: updates, pointers: steps, orderedDeliveries: readMs.length, rosterFrames: views.map(v => v.received),

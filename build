@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 blood=.tools/blood
 "$blood" pkg fetch --frozen
-node --check web/app.js
+if [ "${1:-}" != --server-only ]; then bun run web; fi
 "$blood" test server/
 "$blood" check
 "$blood" lint server/

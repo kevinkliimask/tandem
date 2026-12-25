@@ -165,10 +165,7 @@ button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke
 #board-heading { overflow-wrap: anywhere }
 #board-panel p, #share-panel p { margin: 6px 0 12px; color: var(--muted); font-size: 13px }
 #board-panel a { color: var(--accent); font-weight: 530; text-underline-offset: 3px }
-#new-board { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line) }
-#new-board input { width: 100%; height: 38px; border: 1px solid #ceced8; border-radius: 8px; padding: 0 10px; margin: 8px 0 }
-#new-board button, #share-panel button { width: 100% }
-#share-panel button { border: 1px solid var(--line); margin-top: 8px; color: var(--accent) }
+#share-panel button { width: 100%; border: 1px solid var(--line); margin-top: 8px; color: var(--accent) }
 button:disabled { opacity: .6; cursor: default }
 @media (max-width: 880px) {
   .brand strong, #my-name { display: none }
@@ -180,3 +177,34 @@ button:disabled { opacity: .6; cursor: default }
   #board-toggle svg { width: 13px }
   #avatars .avatar:nth-child(n+3) { display: none }
 }
+
+.home {
+  min-height: 100dvh; overflow: auto; display: grid; align-content: center; justify-items: center;
+  background: radial-gradient(circle, #cdccdd 1px, transparent 1.2px) center / 24px 24px #f8f8fb;
+  padding: 28px 16px; gap: 20px;
+}
+.home header { display: flex; align-items: center; gap: 5px; font-size: 23px; letter-spacing: -1px }
+.home main {
+  width: min(100%, 420px); padding: 24px clamp(20px, 6vw, 36px) 34px; background: white;
+  border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 12px 40px -14px #352d7028;
+}
+.home main svg { display: block; margin: auto; height: 90px }
+.home h1 { font-size: 28px; letter-spacing: -1px; margin: 8px 0 2px; text-align: center }
+.home p, .home footer { text-align: center; color: var(--muted); margin: 0; text-wrap: balance }
+.home footer { max-width: 360px; line-height: 1.7; font-size: 13px }
+.home a { color: var(--accent); text-underline-offset: 3px }
+.home label, #share-panel label { font-weight: 600; font-size: 13px; display: block; margin-bottom: 6px }
+.home label span { font-weight: 400; color: var(--muted) }
+.home input, #invite {
+  padding: 0 12px; height: 44px; border: 1px solid #ceced8; border-radius: 10px;
+  min-width: 0; width: 100%; font-size: 16px;
+}
+#invite { font: 14px ui-monospace, monospace; background: #f8f8fb }
+#new-board { margin-top: 26px }
+.home button { height: 44px }
+#new-board button { width: 100%; margin-top: 10px }
+.divider { display: flex; gap: 12px; align-items: center; color: var(--muted); margin: 20px 0 }
+.divider::before, .divider::after { content: ''; flex: 1; background: var(--line); height: 1px }
+#join-board div { display: flex; gap: 8px }
+#join-board button { color: var(--accent); padding-inline: 20px; border: 1px solid #c9c1fa }
+.home #error { margin-top: 16px; color: #a53025 }

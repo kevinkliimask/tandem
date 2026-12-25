@@ -10,5 +10,7 @@ node_modules/
 /tandem.next
 /dist/
 /board-*.json*
-/web/realtime.mjs
 .DS_Store
+/web/realtime.mts
+/web/app.js
+/web/home.js

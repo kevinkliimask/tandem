@@ -14,8 +14,8 @@ server
 *.md
 *.lock.bak
 .git
-browser.mjs
-smoke.mjs
+browser.ts
+smoke.ts
 package.lock
 build
 deploy

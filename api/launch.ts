@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Sandbox } from '@vercel/sandbox'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -6,7 +7,7 @@ const port = 3000
 
 // Each deployment owns one document catalog. All browsers must reach the same
 // Blood process, including when Vercel runs several copies of this function.
-async function start(box) {
+async function start(box: Sandbox) {
   const host = new URL(box.domain(port)).host
   await box.runCommand({
     cmd: './tandem',
@@ -20,8 +21,8 @@ async function start(box) {
   })
 }
 
-async function install(box) {
-  const assets = ['app.js', 'app.css', 'index.html', 'realtime.mjs']
+async function install(box: Sandbox) {
+  const assets = ['app.js', 'app.css', 'index.html', 'home.html', 'home.js']
   const files = await Promise.all(assets.map(async name => {
     const path = 'web/' + name
     let content = await readFile(path, 'utf8')
@@ -40,11 +41,14 @@ async function install(box) {
   await start(box)
 }
 
-export default async function launch(req, res) {
+export default async function launch(req: IncomingMessage & { query: { board?: string } }, res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store')
-  if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).end()
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  const id = req.query.board
+  const path = typeof id === 'string' && /^[a-z][a-z0-9]{23}$/.test(id) ? '/b/' + id : '/'
+  if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
   const box = await Sandbox.getOrCreate({
-    name: 'board-' + process.env.VERCEL_DEPLOYMENT_ID.toLowerCase().replaceAll('_', '-'),
+    name: 'board-' + process.env.VERCEL_DEPLOYMENT_ID!.toLowerCase().replaceAll('_', '-'),
     resume: true,
     ports: [port],
     timeout: 15 * 60_000,
@@ -58,10 +62,10 @@ export default async function launch(req, res) {
   for (let attempt = 0; attempt < 15; attempt++) {
     const response = await fetch(url + '/app.css', { method: 'HEAD', signal: AbortSignal.timeout(2000) }).catch(() => null)
     if (response?.ok) {
-      res.writeHead(307, { Location: url + '/' })
+      res.writeHead(307, { Location: url + path })
       return res.end()
     }
     await wait(300)
   }
-  res.status(503).end('Tandem is starting. Reload to try again.')
+  res.writeHead(503).end('Tandem is starting. Reload to try again.')
 }
