@@ -16,7 +16,6 @@ type Action = Drawing
 const $ = (id: string) => document.getElementById(id)!
 const nameInput = document.querySelector<HTMLInputElement>('#name')!
 const room = location.pathname.slice('/b/'.length)
-const launcher = document.querySelector<HTMLMetaElement>('meta[name=launcher]')?.content
 const canvas = $('canvas')
 const world = $('world')
 const selection = $('selection')
@@ -826,7 +825,7 @@ function showBoard({ title, editable, viewer }: Identity) {
 }
 
 async function copyLink(link: string, role: string) {
-  const url = (launcher ?? location.origin) + '/b/' + link
+  const url = location.origin + '/b/' + link
   try {
     await navigator.clipboard.writeText(url)
     notice(role + ' link copied.')
@@ -888,11 +887,7 @@ const source = socketStream<Snapshot, Update, Signals, Pointer>('/api/live', {
   async beforeReconnect(signal) {
     // A restarted local server issues a new browser session.
     const response = await fetch('/', { method: 'HEAD', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) })
-    if (!response.ok && launcher && !signal.aborted) {
-      source.close()
-      location.replace(launcher + location.pathname)
-      return
-    }
+    if (!response.ok) throw new Error('Board server unavailable')
     if (!signal.aborted) expectRoster()
   },
   onRetry: disconnected,

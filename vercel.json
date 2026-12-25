@@ -1,11 +1,14 @@
 {
   "framework": null,
+  "installCommand": "bun install --frozen-lockfile",
+  "buildCommand": "node vercel-build.ts && bun run web && cp web/app.css web/app.js web/home.js public/",
   "outputDirectory": "public",
   "functions": {
-    "api/launch.ts": { "includeFiles": "{dist/tandem,dist/nginx,nginx.conf,web/*.html,web/*.js,web/*.css}", "maxDuration": 60 }
+    "api/live.ts": { "includeFiles": "{dist/tandem,dist/nginx,nginx.conf,web/*.html,web/*.js,web/*.css}", "maxDuration": 300 }
   },
   "rewrites": [
-    { "source": "/", "destination": "/api/launch" },
-    { "source": "/b/:id", "destination": "/api/launch?board=:id" }
+    { "source": "/", "destination": "/api/live" },
+    { "source": "/b/:id", "destination": "/api/live" },
+    { "source": "/api/:action(name|change|boards)", "destination": "/api/live" }
   ]
 }
