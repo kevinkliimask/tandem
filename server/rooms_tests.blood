@@ -1,0 +1,38 @@
+namespace tandem
+
+test "a link selects only its own board and a viewer cannot preview a move" {
+    provide { Policy, std.sys.Clock.Fixed, Monotonic, std.sys.MemFs } {
+        let space = open_space("home", 10)?
+        let links = Links {
+            name: "Ideas",
+            editor: "111111111111111111111111111111111111111111111111",
+            viewer: "222222222222222222222222222222222222222222222222",
+        }
+        add_room(mut space, links, Document {})?
+        assert find_room(space, "") == .Some(0)
+        assert find_room(space, links.viewer) == .Some(1)
+        assert find_room(space, "missing").is_none()
+        assert (try add_room(mut space, links, Document {})) is .Err(.InvalidPayload)
+        let hello = Hello { room: links.viewer.clone(), name: "Viewer", last: "11:0" }
+        assert (try enter(mut space.boards[0], 1, hello, "bad")) is .Err(.Denied)
+        assert space.boards[0].hub.subscriptions() == 0
+        let (user, first) = enter(mut space.boards[1], 1, hello, "ok")?
+        let .Some(snapshot) = first else { fail NotFound {} }
+        assert snapshot.id == "13:0"
+        assert !user.editable
+        let drag = Pointer { x: 1, y: 1, visible: true, drag: "x", dx: 0, dy: 1 }
+        assert !point(mut space.boards[1], 0, drag, 1)
+        assert point(mut space.boards[1], 0, Pointer { drag: "", ..drag }, 2)
+    }
+}
+
+test "an existing document is never reassigned when the invitation catalog is missing" {
+    provide { std.sys.Random.Fixed, std.sys.MemFs } {
+        let space = open_space("home", 10)?
+        std.sys.Fs.write_atomic("home.1", "existing")?
+        assert create_room(mut space, "New").code == 507
+        assert space.boards.len() == 1
+        assert !std.sys.Fs.exists("home.rooms")?
+        assert std.sys.Fs.read_text("home.1")? == "existing"
+    }
+}

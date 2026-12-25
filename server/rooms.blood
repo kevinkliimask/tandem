@@ -1,0 +1,75 @@
+namespace tandem
+
+// Only the shared board has an empty link. Named boards are invite-only.
+@derive(std.Json)
+priv struct Links {
+    priv name: str = "Shared board",
+    priv editor: str = "",
+    priv viewer: str = "",
+}
+
+// Index zero stays public. Slots are append-only for the lifetime of the catalog.
+priv struct Space {
+    priv boards: Vec<Board>,
+    priv seed: u64,
+    priv last_user: u64 = 0,
+}
+
+priv fn find_room(space: Space, link: str) -> Option<u64> {
+    if link.is_empty() { return .Some(0) }
+    space.boards.find_index { b => b.links.editor == link || b.links.viewer == link }
+}
+
+priv fn add_room(mut space: Space, links: Links, move doc: Document) fails { realtime.Error } {
+    let n = space.boards.len()
+    if n >= 16 { fail .TopicLimit }
+    if links.name.trim().is_empty() || !name_ok(links.name)
+        || links.editor.len() != 48 || links.viewer.len() != 48 || links.editor == links.viewer
+        || find_room(space, links.editor).is_some() || find_room(space, links.viewer).is_some() {
+        fail .InvalidPayload
+    }
+    let path = space.boards[0].path
+    let board = new_board(move doc, "$path.$n", space.seed + n * 2)?
+    board.links = links.clone()
+    space.boards.push(move board)
+}
+
+priv fn open_space(path: str, seed: u64) -> Space
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, realtime.Error } {
+    let space = Space { boards: [new_board(load_document(path)?, path, seed)?], seed }
+    let catalog = "$path.rooms"
+    if std.sys.Fs.exists(catalog)? {
+        let text = std.sys.Fs.read_text(catalog)?
+        if text.len() > 16384 { fail std.Malformed { at: 0 } }
+        let rooms = std.json.decode<Vec<Links>>(text)?
+        if rooms.len() > 15 { fail .TopicLimit }
+        for links in rooms {
+            let n = space.boards.len()
+            add_room(mut space, links, load_document("$path.$n")?)?
+        }
+    }
+    move space
+}
+
+priv fn create_room(mut space: Space, name: str) -> Answer needs { std.sys.Random, std.sys.Fs } {
+    if space.boards.len() >= 16 { return Answer { code: 409 } }
+    let title = name.trim()
+    if title.is_empty() || !name_ok(title) { return Answer { code: 422 } }
+    let links = Links {
+        name: title.clone(),
+        editor: std.text.to_hex(std.sys.Random.bytes(24) ?? return Answer { code: 503 }),
+        viewer: std.text.to_hex(std.sys.Random.bytes(24) ?? return Answer { code: 503 }),
+    }
+    let path = space.boards[0].path.clone()
+    let n = space.boards.len()
+    // A missing catalog must not attach an existing document to a new invitation.
+    if std.sys.Fs.exists("$path.$n") ?? true { return Answer { code: 507 } }
+    if (try add_room(mut space, links, Document {})) is .Err(_) { return Answer { code: 503 } }
+    let saved: Vec<Links> = []
+    for i in 1u64..space.boards.len() { saved.push(space.boards[i].links.clone()) }
+    if (try std.sys.Fs.write_atomic("$path.rooms", std.json.encode(saved))) is .Err(_) {
+        let _ = space.boards.try_remove(n)
+        return Answer { code: 507 }
+    }
+    Answer { code: 200, body: std.json.encode(links) }
+}

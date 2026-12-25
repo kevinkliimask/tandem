@@ -1,0 +1,65 @@
+namespace tandem
+
+priv fn note(id: str) -> Item {
+    Item { id: id.clone(), version: 0, kind: "note", x: -40, y: 10, w: 180, h: 180,
+        color: "#FDEA91", text: "One idea", points: "" }
+}
+
+test "stale edits cannot replace someone else's work or resurrect a deleted note" {
+    provide { std.sys.MemFs } {
+        let path = "test.json"
+        let doc = load_document(path)?
+        let put = Change { op: "put", item: note("n1") }
+        let .Ok(created) = save(mut doc, path, put, 1) else { fail NotFound {} }
+        assert created.item.version == 1
+        assert save(mut doc, path, put, 2) is .Err(409)
+        let edit = Change { op: "put", item: created.item.clone() }
+        edit.item.text = "A second idea"
+        let .Ok(updated) = save(mut doc, path, edit, 2) else { fail NotFound {} }
+        assert updated.author == 2 && updated.item.version == 2
+        let remove = Change { op: "delete", item: created.item.clone() }
+        assert save(mut doc, path, remove, 1) is .Err(409)
+        assert load_document(path)?.items[0].text == "A second idea"
+        remove.item.version = 2
+        assert save(mut doc, path, remove, 1) is .Ok(_)
+        assert save(mut doc, path, edit, 2) is .Err(409)
+        assert load_document(path)?.items.is_empty()
+    }
+}
+
+test "invalid edits and failed writes leave the board unchanged" {
+    provide { std.sys.MemFs } {
+        let doc = Document {}
+        let change = Change { op: "put", item: note("n2") }
+        assert save(mut doc, "absent/test.json", change, 1) is .Err(507)
+        change.item.text = std.text.repeat("x", 2049)
+        assert save(mut doc, "test.json", change, 1) is .Err(422)
+        assert doc.items.is_empty() && doc.version == 0
+    }
+}
+
+test "the last accepted board always fits a reconnect snapshot" {
+    provide { Policy, std.sys.Clock.Fixed, std.sys.MemFs, Monotonic } {
+        let doc = Document {}
+        let refused = false
+        for n in 1u64..=40u64 {
+            let item = note("n$n")
+            item.text = std.text.repeat("A", 2048)
+            let result = save(mut doc, "size.json", Change { op: "put", item }, 1)
+            if result is .Err(413) {
+                refused = true
+                assert doc.version == n - 1
+                break
+            }
+            assert result is .Ok(_)
+        }
+        assert refused
+        let saved = load_document("size.json")?
+        assert saved.version == doc.version
+        let board = new_board(saved, "size.json", 7)?
+        let (_, initial) = enter(mut board, 1, Hello { name: "", last: "" }, "token")?
+        let .Some(frame) = initial else { fail NotFound {} }
+        assert frame.data.version == doc.version
+        assert std.json.encode(frame).len() <= 65_532
+    }
+}

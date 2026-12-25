@@ -1,0 +1,34 @@
+#!/bin/sh
+# Run from a checkout linked to the intended Vercel project.
+set -eu
+cd "$(dirname "$0")"
+vc=${VERCEL_CLI:-vercel}
+test -f .vercel/project.json || { echo 'Run vercel link first' >&2; exit 1; }
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/web"
+cp -R server "$stage/"
+cp setup build package.lock workspace.blood nginx.conf "$stage/"
+cp web/app.js "$stage/web/"
+box="tandem-build-$(date +%s)-$$"
+"$vc" sandbox create --name "$box" --timeout 15m --non-persistent --architecture amd64
+trap '"$vc" sandbox stop "$box"; rm -rf "$stage"' EXIT
+"$vc" sandbox cp -r "$stage" "$box:/vercel/app"
+"$vc" sandbox exec --sudo "$box" -- sh -ec '
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang >/tmp/clang.log
+    cd /tmp
+    apt-get download nginx
+    dpkg-deb -x nginx_*.deb /tmp/pkg
+'
+"$vc" sandbox exec "$box" -- sh -ec '
+    cd /vercel/app
+    /tmp/pkg/usr/sbin/nginx -t -p /vercel/app/ -c nginx.conf -e stderr
+    sh setup
+    sh build
+'
+mkdir -p dist
+"$vc" sandbox cp "$box:/vercel/app/tandem" dist/tandem
+"$vc" sandbox cp "$box:/tmp/pkg/usr/sbin/nginx" dist/nginx
+"$vc" sandbox cp "$box:/vercel/app/web/realtime.mjs" web/realtime.mjs
+"$vc" deploy --prod --yes

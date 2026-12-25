@@ -1,0 +1,99 @@
+namespace tandem
+
+priv linear struct Incoming {
+    priv user: u64,
+    priv conn: http.DetachedConn,
+}
+
+priv linear struct Peer {
+    priv user: u64,
+    priv socket: realtime.ws.Socket,
+    priv join_by: u64,
+    priv id: u64 = 0,
+    priv room: u64 = 0,
+}
+
+priv fn leave(move peer: Peer, state: std.sync.Mutex<Space>) needs { std.sys.Net } {
+    let Peer { socket, id, room, .. } = move peer
+    socket.close()
+    if id != 0 {
+        std.sync.Mutex.with<Space, ()>(state, |mut space: Space| { disconnect(mut space.boards[room], id) })
+    }
+}
+
+@derive(std.Json)
+priv struct Unavailable { priv event: str = "unavailable" }
+
+priv fn receive(mut peer: Peer, state: std.sync.Mutex<Space>, text: str, now: u64)
+    needs { realtime.Time, std.sys.Random, realtime.Access } fails { realtime.Error } {
+    if text.len() > 1024 { fail .PayloadTooLarge }
+    if peer.id == 0 {
+        let hello = std.json.decode<Hello>(text) ?? fail .InvalidPayload
+        let token = std.text.to_hex(std.sys.Random.bytes(24) ?? fail .Closed)
+        let principal = peer.user
+        let admission = std.sync.Mutex.with<Space, Option<(u64, Identity, Option<Snapshot>)>>(state,
+            |mut space: Space| -> Option<(u64, Identity, Option<Snapshot>)> {
+                let .Some(n) = find_room(space, hello.room) else { return .None }
+                let (user, initial) = enter(mut space.boards[n], principal, hello, token)?
+                .Some((n, user, initial))
+            })
+        let .Some((n, user, initial)) = admission else {
+            peer.socket.queue(Unavailable {})?
+            return
+        }
+        peer.room = n
+        peer.id = user.id
+        peer.socket.queue(Joined { data: user })?
+        if initial is .Some(snapshot) { peer.socket.queue(snapshot)? }
+        return
+    }
+    let pointer = std.json.decode<Pointer>(text) ?? fail .InvalidPayload
+    let id = peer.id
+    let room = peer.room
+    let ok = std.sync.Mutex.with<Space, bool>(state, |mut space: Space| -> bool {
+        let found = space.boards[room].guests.find_index { guest => guest.identity.id == id }
+        let .Some(i) = found else { return false }
+        point(mut space.boards[room], i, pointer, now)
+    })
+    if !ok { fail .InvalidPayload }
+}
+
+priv fn advance(mut peer: Peer, state: std.sync.Mutex<Space>, now: u64)
+    needs { std.sys.Net, realtime.Time, std.sys.Random, realtime.Access } fails { realtime.Error } {
+    if peer.id == 0 && now >= peer.join_by { fail .Closed }
+    for _ in 0u64..4u64 {
+        let .Some(text) = peer.socket.receive(now)? else { break }
+        receive(mut peer, state, text, now)?
+    }
+    let id = peer.id
+    let room = peer.room
+    if id != 0 && peer.socket.pending_bytes() == 0 {
+        let batch = std.sync.Mutex.with<Space, Batch>(state, |mut space: Space| -> Batch {
+            drain(mut space.boards[room], id)?
+        })
+        for edit in batch.edits { peer.socket.queue(edit)? }
+        if batch.presence is .Some(roster) { peer.socket.queue(roster)? }
+    }
+    peer.socket.flush(now)?
+}
+
+priv fn step(mut peers: Vec<Peer>, incoming: std.sync.Channel<Incoming>, state: std.sync.Mutex<Space>, now: u64)
+    needs { std.sys.Net, realtime.Time, std.sys.Random, realtime.Access } fails { realtime.Error } {
+    let pending = Vec.new_linear<Incoming>()
+    let _ = incoming.drain(mut pending)
+    for pending_peer in move pending {
+        let Incoming { user, conn } = move pending_peer
+        if peers.len() >= 32 { conn.close() }
+        else { peers.push(Peer { user, socket: realtime.ws.Socket.open(move conn, now), join_by: now + 5_000 }) }
+    }
+    std.sync.Mutex.with<Space, ()>(state, |mut space: Space| {
+        for board in mut space.boards { tick(mut board, now)? }
+    })
+    let i = peers.len()
+    while i > 0 {
+        i -= 1
+        if (try advance(mut peers[i], state, now)) is .Err(_) {
+            if peers.try_remove(i) is .Some(peer) { leave(move peer, state) }
+        }
+    }
+}

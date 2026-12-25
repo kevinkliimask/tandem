@@ -1,0 +1,14 @@
+.vercel
+.env*
+.blood/
+.agents/
+.tools/
+.toolchain-*/
+.tandem-*/
+node_modules/
+/tandem
+/tandem.next
+/dist/
+/board-*.json*
+/web/realtime.mjs
+.DS_Store

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Use the same verified toolchain and browser module as the locked Blood packages.
+set -eu
+cd "$(dirname "$0")"
+rev=$(awk '/name: "realtime"/ { core=1 } core && /commit:/ {gsub(/"/,"",$2); print $2; exit}' package.lock)
+case "$rev" in ''|*[!0-9a-f]*) exit 1 ;; esac
+tmp=$(mktemp -d .tandem-XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+git -C "$tmp" init -q
+git -C "$tmp" fetch -q --depth=1 https://github.com/kevinkliimask/blood-realtime.git "$rev"
+git -C "$tmp" show "$rev:scripts/setup" > "$tmp/setup"
+git -C "$tmp" show "$rev:client/realtime.mjs" > web/realtime.mjs
+sh "$tmp/setup"

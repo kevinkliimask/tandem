@@ -1,0 +1,211 @@
+namespace tandem
+
+priv layer Monotonic: realtime.Time needs { std.sys.Clock } {
+    fn now_ns() -> u64 { std.sys.Clock.now() }
+}
+
+priv struct Site {
+    priv port: u16,
+    priv host: str,
+    priv secret: str,
+    priv index: str,
+    priv css: str,
+    priv js: str,
+    priv client: str,
+}
+
+@derive(std.Json)
+priv struct Label { priv name: str }
+
+priv struct Answer {
+    priv code: u16,
+    priv body: str = "",
+}
+
+priv fn command(mut space: Space, req: http.Request, user: u64, token: str) -> Answer
+    needs { std.sys.Fs, std.sys.Random, realtime.Time, realtime.Access } {
+    let link = req.header("X-Board").unwrap_or("")
+    let .Some(n) = find_room(space, link) else { return Answer { code: 403 } }
+    prune(mut space.boards[n])
+    let board = space.boards[n]
+    let index = board.guests.find_index { member => member.identity.user == user && member.identity.token == token }
+    let .Some(i) = index else { return Answer { code: 401 } }
+    if req.route_id == 5 {
+        let label = req.json<Label>() ?? return Answer { code: 422 }
+        let name = label.name.trim()
+        if name.is_empty() || !name_ok(name) { return Answer { code: 422 } }
+        for guest in mut space.boards[n].guests {
+            if guest.identity.user == user { guest.identity.name = name.clone() }
+        }
+        space.boards[n].dirty = true
+        return Answer { code: 204 }
+    }
+    if !board.guests[i].identity.editable || link != board.links.editor { return Answer { code: 403 } }
+    if req.route_id == 8 {
+        let label = req.json<Label>() ?? return Answer { code: 422 }
+        return create_room(mut space, label.name)
+    }
+    let id = board.guests[i].identity.id
+    apply_change(mut space.boards[n], req, id)
+}
+
+priv fn apply_change(mut board: Board, req: http.Request, id: u64) -> Answer
+    needs { std.sys.Fs, realtime.Time, realtime.Access } {
+    let change = req.json<Change>() ?? return Answer { code: 422 }
+    let result = save(mut board.doc, board.path, change, id)
+    match result {
+        .Err(code) => Answer { code },
+        .Ok(update) => {
+            // A committed document must never continue on a stream with a missing edit.
+            if (try board.hub.publish(SERVER, board.edits, update)) is .Err(_) {
+                board.failed = true
+                return Answer { code: 503 }
+            }
+            Answer { code: 200, body: std.json.encode(update) }
+        },
+    }
+}
+
+priv fn reply(code: u16) -> http.Outcome { .Reply(http.Response.status(code)) }
+
+priv fn asset(data: str, content_type: str) -> http.Response {
+    http.Response.text(200, data.clone()).with_content_type(content_type).with_header("Cache-Control", "no-store")
+}
+
+// A signed browser session identifies a guest. Each socket still has its own write token.
+priv fn browser_user(req: http.Request, key: str, secret: str) -> Option<u64> {
+    let .Some(cookie) = http.Cookie.get(req.header("Cookie").unwrap_or(""), key) else { return .None }
+    let .Some(raw) = http.Cookie.verify(secret, cookie) else { return .None }
+    let user = std.num.parse_u64(raw) ?? return .None
+    if user == SERVER { .None } else { .Some(user) }
+}
+
+priv fn issue_user(mut space: Space) -> u64 {
+    // IDs in the JSON roster must fit a browser integer.
+    if space.last_user == 9_007_199_254_740_991 { return SERVER }
+    space.last_user += 1
+    space.last_user
+}
+
+priv layer App(state: std.sync.Mutex<Space>, site: Site, incoming: std.sync.Channel<Incoming>): http.Exchange
+    needs { realtime.Access, std.sys.Random, realtime.Time, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/app.css", 2)?
+        b.add(.Get, "/app.js", 3)?
+        b.add(.Get, "/realtime.mjs", 7)?
+        b.add_stream(.Get, "/api/live", 4)?
+        b.add(.Post, "/api/name", 5)?
+        b.add(.Post, "/api/change", 6)?
+        b.add(.Post, "/api/boards", 8)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return .Reply(move res) }
+        let host = req.header("Host").unwrap_or("")
+        let local = site.host.is_empty()
+        if local {
+            if host != "127.0.0.1:${site.port}" && host != "localhost:${site.port}" { return reply(403) }
+        } else if host != site.host { return reply(403) }
+        let expected = if local { "http://$host" } else { "https://$host" }
+        if req.header("Origin") is .Some(origin) && origin != expected { return reply(403) }
+        let route = req.route_id
+        if route == 2 { return .Reply(asset(site.css, "text/css")) }
+        if route == 3 { return .Reply(asset(site.js, "text/javascript; charset=utf-8")) }
+        if route == 7 { return .Reply(asset(site.client, "text/javascript; charset=utf-8")) }
+        let key = "tandem${site.port}"
+        let session = browser_user(req, key, site.secret)
+        if route == 1 {
+            let page = asset(site.index, "text/html; charset=utf-8").with_header("X-Frame-Options", "DENY")
+            if session.is_some() { return .Reply(move page) }
+            let user = std.sync.Mutex.with<Space, u64>(state, |mut space: Space| -> u64 { issue_user(mut space) })
+            if user == SERVER { return reply(503) }
+            let signed = http.Cookie.sign(site.secret, "$user")
+            let policy = if local { "Strict" } else { "Lax; Secure" }
+            return .Reply(page.with_header("Set-Cookie", "$key=$signed; Path=/; HttpOnly; SameSite=$policy"))
+        }
+        let .Some(user) = session else { return reply(401) }
+        if route == 4 {
+            if req.header("Origin").is_none() { return reply(403) }
+            return realtime.ws.upgrade(req, user)
+        }
+        if req.header("X-Tandem").unwrap_or("") != "1" { return reply(403) }
+        let token = req.header("X-Participant").unwrap_or("")
+        let answer = std.sync.Mutex.with<Space, Answer>(state, |mut space: Space| -> Answer {
+            command(mut space, req, user, token)
+        })
+        if answer.code != 200 { return reply(answer.code) }
+        .Reply(asset(answer.body, "application/json"))
+    }
+
+    fn on_upgrade(_meta: http.RequestMeta, flight: http.FlightId, move conn: http.DetachedConn)
+        -> Option<http.DetachedConn> {
+        match incoming.try_send(Incoming { user: flight.raw(), conn }) {
+            .Ok(()) => .None,
+            .Err(e) => match move e {
+                .Full { item } | .Closed { item } => {
+                    let Incoming { conn: rejected, .. } = move item
+                    .Some(move rejected)
+                },
+            },
+        }
+    }
+}
+
+priv fn serve(state: std.sync.Mutex<Space>, port: u16, incoming: std.sync.Channel<Incoming>)
+    needs { http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, realtime.Time, realtime.Access }
+    fails { std.sys.IoError, http.RouteConflict, realtime.Error } {
+    let router = http.compile_exchange()?
+    let listener = http.listen(port)?
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let fd = listener.borrow().raw_fd()
+    let sockets = http.SocketTransport { listener: fd }
+    let session = http.ExchangeSession.new()
+    defer session.close()
+    let reactor = http.Reactor.open(http.Config { max_body: 16_384 }, fd, 128)?
+    defer reactor.close_sockets(sockets)
+    defer reactor.release_pipe_lane()
+    let dates = http.DateCache.new()
+    let peers = Vec.new_linear<Peer>()
+    defer { for peer in move peers { leave(move peer, state) } }
+    while !reactor.is_drained() {
+        reactor.wait_capped(std.sys.Clock.now() / 1_000_000, 12)?
+        let now = dates.now()
+        reactor.dispatch_exchange_sockets(sockets, router, session, now)?
+        step(mut peers, incoming, state, now.ms)?
+    }
+}
+
+priv fn run(state: view std.sync.Mutex<Space>, site: Site)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, realtime.Time, realtime.Access }
+    fails { std.sys.IoError, http.RouteConflict, realtime.Error } {
+    let incoming = std.sync.Channel.new<Incoming>(32)
+    defer {
+        for pending in move incoming.into_vec() {
+            let Incoming { conn, .. } = move pending
+            conn.close()
+        }
+    }
+    provide { http.SseHub.None, http.WorkerLane.None, http.PipeLane.None, App(state, site, incoming) } {
+        serve(state, site.port, incoming)?
+    }
+}
+
+pub fn main() fails { std.os.Errno, std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad,
+    http.RouteConflict, realtime.Error } {
+    provide { std.sys.Host, Policy, Monotonic } {
+        let port = std.num.parse_u16(std.sys.Env.var("TANDEM_PORT").unwrap_or("39173"))?
+        let path = std.sys.Env.var("TANDEM_FILE").unwrap_or("board-$port.json")
+        let site = Site {
+            port, host: std.sys.Env.var("TANDEM_HOST").unwrap_or(""), secret: std.text.to_hex(std.sys.Random.bytes(32)?),
+            index: std.sys.Fs.read_text("web/index.html")?,
+            css: std.sys.Fs.read_text("web/app.css")?, js: std.sys.Fs.read_text("web/app.js")?,
+            client: std.sys.Fs.read_text("web/realtime.mjs")?,
+        }
+        let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0) / 2
+        let state = std.sync.Mutex.new(open_space(path, seed)?)
+        defer { let _ = state.into_inner() }
+        run(state, site)?
+    }
+}

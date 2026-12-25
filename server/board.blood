@@ -1,0 +1,239 @@
+namespace tandem
+
+// An invite selects a board before the guest can read either of its channels.
+// The server alone publishes validated changes and the active roster.
+priv const SERVER: u64 = 0
+
+priv layer Policy: realtime.Access {
+    fn allows(principal: u64, channel: u64, action: realtime.Action) -> bool {
+        if channel != 1 && channel != 2 { return false }
+        if action == realtime.Action.Publish || action == realtime.Action.Presence { return principal == SERVER }
+        principal != SERVER
+    }
+}
+
+@derive(std.Json)
+priv struct Person {
+    priv user: u64,
+    priv name: str,
+    priv color: str,
+    priv tabs: u64,
+}
+
+@derive(std.Json)
+priv struct Tab {
+    priv id: u64,
+    priv user: u64,
+    priv x: i64 = 0,
+    priv y: i64 = 0,
+    priv visible: bool = false,
+    priv drag: str = "",
+    priv dx: i64 = 0,
+    priv dy: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct Roster {
+    priv people: Vec<Person> = [],
+    priv tabs: Vec<Tab> = [],
+}
+
+priv struct Guest {
+    priv identity: Identity,
+    priv pointer: realtime.Signal<Pointer>,
+    priv updates: realtime.Subscription<Update>,
+    priv presence: realtime.Subscription<Roster>,
+}
+
+@derive(Eq, std.Json)
+priv struct Pointer {
+    priv x: i64,
+    priv y: i64,
+    priv visible: bool,
+    priv drag: str,
+    priv dx: i64,
+    priv dy: i64,
+}
+
+@derive(std.Json)
+priv struct Identity {
+    priv id: u64,
+    priv user: u64,
+    priv name: str,
+    priv color: str,
+    priv token: str,
+    priv title: str,
+    priv editable: bool,
+    priv viewer: str,
+}
+
+priv struct Board {
+    priv doc: Document,
+    priv path: str,
+    priv hub: realtime.Hub,
+    priv edits: realtime.Feed<Update>,
+    priv cursors: realtime.Feed<Roster>,
+    priv guests: Vec<Guest> = [],
+    priv last_id: u64 = 0,
+    priv links: Links = Links {},
+    priv dirty: bool = false,
+    priv next_flush: u64 = 0,
+    priv failed: bool = false,
+}
+
+priv fn new_board(move doc: Document, path: str, seed: u64) -> Board fails { realtime.Error } {
+    let hub = realtime.Hub.new(realtime.Limits {
+        capacity: 64, max_payload_bytes: 16_384, max_age_ns: 120_000_000_000,
+        max_topics: 2, max_subscriptions: 64, max_per_viewer: 64, max_viewer_bytes: 16_777_216,
+    })?
+    let edits = hub.open<Update>(1, seed + 1, .Ordered)?
+    let cursors = hub.open<Roster>(2, seed + 2, .Latest)?
+    Board { doc, path: path.clone(), hub, edits, cursors }
+}
+
+priv fn name_ok(name: str) -> bool {
+    if name.len() > 64 { return false }
+    for i in 0u64..name.len() {
+        if name.byte(i) < 32 { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Hello { priv name: str, priv last: str, priv room: str = "" }
+
+@derive(std.Json)
+priv struct Joined { priv event: str = "joined", priv data: Identity }
+
+@derive(std.Json)
+priv struct Snapshot { priv event: str = "snapshot", priv id: str, priv data: Document }
+
+@derive(std.Json)
+priv struct Edit { priv event: str = "update", priv id: str, priv data: Update }
+
+@derive(std.Json)
+priv struct Presence { priv event: str = "presence", priv data: Roster }
+
+priv fn enter(mut board: Board, user: u64, hello: Hello, token: str) -> (Identity, Option<Snapshot>)
+    needs { realtime.Time, realtime.Access } fails { realtime.Error } {
+    let editable = hello.room == board.links.editor
+    if !editable && hello.room != board.links.viewer { fail .Denied }
+    if board.guests.len() >= 24 { fail .SubscriptionLimit }
+    let name = hello.name.trim()
+    if !name_ok(name) { fail .InvalidPayload }
+    let pointer = realtime.Signal.new<Pointer>(5_000)?
+    let (updates, cursor) = board.hub.follow(user, board.edits, hello.last)?
+    errdefer board.hub.close(updates)
+    let presence = board.hub.join(user, board.cursors)?
+    let snapshot: Option<Snapshot> = .None
+    if cursor is .Some(at) { snapshot = .Some(Snapshot { id: at.id(), data: board.doc.clone() }) }
+    let colors = ["#5E52DB", "#D64925", "#00856F", "#BD3786", "#1975CE", "#98630B", "#7840A4", "#357343"]
+    board.last_id += 1
+    let id = board.last_id
+    let existing = board.guests.find_index { g => g.identity.user == user }
+    let label = if existing is .Some(i) { board.guests[i].identity.name.clone() }
+        else if name.is_empty() { "Guest $user" } else { name.clone() }
+    let color = colors[(user - 1) % colors.len()]
+    let identity = Identity {
+        id, user, name: label, color: color.clone(), token: token.clone(),
+        title: board.links.name.clone(), editable, viewer: board.links.viewer.clone(),
+    }
+    board.guests.push(Guest { identity: identity.clone(), pointer, updates, presence })
+    board.dirty = true
+    (move identity, snapshot)
+}
+
+priv fn point(mut board: Board, i: u64, p: Pointer, now: u64) -> bool {
+    if !board.guests[i].identity.editable && !p.drag.is_empty() { return false }
+    if !coordinate(p.x) || !coordinate(p.y) || !coordinate(p.dx) || !coordinate(p.dy)
+        || (!p.drag.is_empty() && !valid_id(p.drag)) { return false }
+    let next: Option<Pointer> = if p.visible { .Some(p.clone()) } else { .None }
+    if board.guests[i].pointer.update(move next, now) { board.dirty = true }
+    true
+}
+
+priv fn tab(guest: Guest, now: u64) -> Tab {
+    let row = Tab { id: guest.identity.id, user: guest.identity.user }
+    let .Some(p) = guest.pointer.current(now) else { return row }
+    Tab { x: p.x, y: p.y, visible: true, drag: p.drag.clone(), dx: p.dx, dy: p.dy, ..row }
+}
+
+priv fn disconnect(mut board: Board, id: u64) {
+    let index = board.guests.find_index { g => g.identity.id == id }
+    if index is .Some(i) {
+        if board.guests.try_remove(i) is .Some(guest) {
+            board.hub.close(guest.updates)
+            board.hub.close(guest.presence)
+            board.dirty = true
+        }
+    }
+}
+
+// A slow socket can still be flushing when its unread edit is evicted.
+// Drop the tab's write token and pointer as soon as either reader is lost.
+priv fn prune(mut board: Board) {
+    if board.hub.subscriptions() == board.guests.len() * 2 { return }
+    let i = board.guests.len()
+    while i > 0 {
+        i -= 1
+        let guest = board.guests[i]
+        if !board.hub.registered(guest.updates) || !board.hub.registered(guest.presence) {
+            let id = guest.identity.id
+            disconnect(mut board, id)
+        }
+    }
+}
+
+priv fn tick(mut board: Board, now: u64) needs { realtime.Access, realtime.Time } fails { realtime.Error } {
+    if board.failed { fail .Closed }
+    board.hub.expire()
+    prune(mut board)
+    for guest in mut board.guests {
+        if guest.pointer.expire(now) { board.dirty = true }
+    }
+    if board.dirty && now >= board.next_flush {
+        let roster = Roster {}
+        // Each tab subscribes once to edits. Counting both feeds would double the roster.
+        let members = board.hub.members(SERVER, board.edits)?
+        // A deadline crossed during listing. Reconcile both feeds on the next tick.
+        if board.hub.subscriptions() != board.guests.len() * 2 { return }
+        for member in members {
+            let index = board.guests.find_index { g => g.identity.user == member.principal }
+            let .Some(i) = index else { fail .Closed }
+            let identity = board.guests[i].identity
+            roster.people.push(Person {
+                user: member.principal, name: identity.name.clone(),
+                color: identity.color.clone(), tabs: member.subscriptions,
+            })
+        }
+        for guest in board.guests { roster.tabs.push(tab(guest, now)) }
+        let _ = board.hub.publish(SERVER, board.cursors, roster)?
+        board.dirty = false
+        board.next_flush = now + 32
+    }
+}
+
+priv struct Batch {
+    priv edits: Vec<Edit> = [],
+    priv presence: Option<Presence> = .None,
+}
+
+// Two maximum-size edits fit comfortably below the 64 KiB socket cap.
+// The first roster marks the end of replay, even when no edits were missed.
+priv fn drain(mut board: Board, id: u64) -> Batch
+    needs { realtime.Access, realtime.Time } fails { realtime.Error } {
+    let index = board.guests.find_index { g => g.identity.id == id }
+    let .Some(i) = index else { fail .Closed }
+    let guest = board.guests[i]
+    let batch = Batch {}
+    for _ in 0u64..2u64 {
+        let .Some(edit) = board.hub.poll(guest.identity.user, guest.updates)? else {
+            if board.hub.poll(guest.identity.user, guest.presence)? is .Some(event) {
+                batch.presence = .Some(Presence { data: event.value })
+            }
+            break
+        }
+        batch.edits.push(Edit { id: edit.cursor.id(), data: edit.value })
+    }
+    batch
+}

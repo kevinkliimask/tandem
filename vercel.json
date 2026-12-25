@@ -1,0 +1,8 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "functions": {
+    "api/launch.js": { "includeFiles": "{dist/tandem,dist/nginx,nginx.conf,web/**}", "maxDuration": 60 }
+  },
+  "rewrites": [{ "source": "/", "destination": "/api/launch" }]
+}

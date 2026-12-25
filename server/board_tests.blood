@@ -1,0 +1,112 @@
+namespace tandem
+
+test "a socket joins both feeds and its pointer never advances edit recovery" {
+    provide { Policy, std.sys.Clock.Fixed, Monotonic } {
+        let board = new_board(Document {}, "test.json", 10)?
+        let (ada, initial) = enter(mut board, 1, Hello { name: "Ada", last: "" }, "first")?
+        let .Some(first) = initial else { fail NotFound {} }
+        assert first.id == "11:0"
+        for x in 1u64..=20u64 {
+            let p = Pointer { x: x.to_i64(), y: -4, visible: true, drag: "", dx: 0, dy: 0 }
+            assert point(mut board, 0, p, x)
+        }
+        tick(mut board, 33)?
+        let update = Update { op: "put", item: note("n1"), author: 1 }
+        let _ = board.hub.publish(SERVER, board.edits, update)?
+        let both = drain(mut board, ada.id)?
+        assert both.edits.len() == 1 && both.edits[0].id == "11:1"
+        let .Some(signal) = both.presence else { fail NotFound {} }
+        assert signal.data.tabs[0].x == 20
+        disconnect(mut board, ada.id)
+        assert board.hub.subscriptions() == 0 && board.guests.is_empty()
+        let _ = board.hub.publish(SERVER, board.edits, update)?
+        let (next, snapshot) = enter(mut board, 1, Hello { name: "Ada", last: "11:1" }, "second")?
+        assert snapshot.is_none()
+        disconnect(mut board, ada.id)
+        assert drain(mut board, next.id)?.edits[0].id == "11:2"
+        disconnect(mut board, next.id)
+        assert board.hub.pending_bytes() == 0 && board.hub.subscriptions() == 0
+    }
+}
+
+test "a quiet tab loses its cursor and drag but keeps its edit session" {
+    provide { Policy, std.sys.Clock.Fixed, Monotonic } {
+        let board = new_board(Document {}, "test.json", 10)?
+        let (ada, _) = enter(mut board, 1, Hello { name: "Ada", last: "" }, "first")?
+        let (bo, _) = enter(mut board, 2, Hello { name: "Bo", last: "" }, "second")?
+        let drag = Pointer { x: 30, y: -4, visible: true, drag: "n1", dx: 19, dy: -8 }
+        assert point(mut board, 0, drag, 0)
+        tick(mut board, 0)?
+        let .Some(start) = drain(mut board, bo.id)?.presence else { fail NotFound {} }
+        assert start.data.tabs[0].visible && start.data.tabs[0].drag == "n1"
+        tick(mut board, 4_999)?
+        assert drain(mut board, bo.id)?.presence.is_none()
+        tick(mut board, 5_000)?
+        let .Some(idle) = drain(mut board, bo.id)?.presence else { fail NotFound {} }
+        let person = idle.data.tabs[0]
+        assert idle.data.people.len() == 2 && person.id == ada.id
+        assert !person.visible && person.drag.is_empty() && person.dx == 0 && person.dy == 0
+        assert board.hub.subscriptions() == 4 && board.doc.version == 0
+        let update = Update { op: "put", item: note("n1"), author: ada.id }
+        let _ = board.hub.publish(SERVER, board.edits, update)?
+        assert drain(mut board, bo.id)?.edits[0].id == "11:1"
+        assert drain(mut board, ada.id)?.edits[0].id == "11:1"
+        assert board.hub.pending_bytes() == 0
+    }
+}
+
+test "two tabs share a guest while names, pointers and departures stay independent" {
+    provide { Policy, std.sys.Clock.Fixed, Monotonic } {
+        let board = new_board(Document {}, "test.json", 10)?
+        let hello = Hello { name: "Ada", last: "" }
+        let (one, _) = enter(mut board, 1, hello, "alpha")?
+        let (two, _) = enter(mut board, 1, Hello { name: "Other", last: "" }, "beta")?
+        let (other, _) = enter(mut board, 2, hello, "gamma")?
+        assert one.id != two.id && one.user == two.user && one.name == two.name
+        assert one.name == other.name && one.user != other.user
+        let p = Pointer { x: 10, y: 1, visible: true, drag: "", dx: 0, dy: 0 }
+        assert point(mut board, 0, p, 0)
+        assert point(mut board, 1, Pointer { x: 20, ..p }, 0)
+        tick(mut board, 0)?
+        let .Some(start) = drain(mut board, other.id)?.presence else { fail NotFound {} }
+        assert start.data.people.len() == 2 && start.data.tabs.len() == 3
+        assert start.data.people[0].tabs == 2 && start.data.people[1].tabs == 1
+        assert start.data.tabs[0].x == 10 && start.data.tabs[1].x == 20
+        disconnect(mut board, one.id)
+        tick(mut board, 40)?
+        let .Some(remaining) = drain(mut board, other.id)?.presence else { fail NotFound {} }
+        assert remaining.data.people.len() == 2 && remaining.data.people[0].tabs == 1
+        assert remaining.data.tabs[0].id == two.id && remaining.data.tabs[0].x == 20
+        disconnect(mut board, two.id)
+        tick(mut board, 80)?
+        let .Some(last) = drain(mut board, other.id)?.presence else { fail NotFound {} }
+        assert last.data.people.len() == 1 && last.data.people[0].user == other.user
+        disconnect(mut board, other.id)
+        assert board.hub.subscriptions() == 0 && board.hub.pending_bytes() == 0
+    }
+}
+
+test "evicting a lagging tab removes its pointer before the next roster" {
+    provide { Policy, std.sys.Clock.Fixed, Monotonic } {
+        let board = new_board(Document {}, "test.json", 10)?
+        let hello = Hello { name: "Ada", last: "" }
+        let (slow, _) = enter(mut board, 1, hello, "alpha")?
+        let (fast, _) = enter(mut board, 1, hello, "beta")?
+        let p = Pointer { x: 10, y: 1, visible: true, drag: "", dx: 0, dy: 0 }
+        assert point(mut board, 0, p, 0)
+        tick(mut board, 0)?
+        let _ = drain(mut board, fast.id)?
+        for _ in 0u64..65u64 {
+            let update = Update { op: "put", item: note("n1"), author: fast.id }
+            let _ = board.hub.publish(SERVER, board.edits, update)?
+            assert drain(mut board, fast.id)?.edits.len() == 1
+        }
+        tick(mut board, 40)?
+        let .Some(next) = drain(mut board, fast.id)?.presence else { fail NotFound {} }
+        assert next.data.people.len() == 1 && next.data.people[0].tabs == 1
+        assert next.data.tabs.len() == 1 && next.data.tabs[0].id == fast.id
+        assert board.guests.len() == 1 && board.hub.subscriptions() == 2
+        disconnect(mut board, slow.id)
+        assert board.guests.len() == 1
+    }
+}

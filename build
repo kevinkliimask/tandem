@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+blood=.tools/blood
+"$blood" pkg fetch --frozen
+node --check web/app.js
+"$blood" test server/
+"$blood" check
+"$blood" lint server/
+"$blood" build --release tandem.main -o tandem.next
+mv tandem.next tandem
